@@ -2,11 +2,11 @@
 -- Paste all of this into Supabase → SQL Editor → New query, then click Run. Run it once.
 
 -- One row per successful ₹99 payment. Only the server writes here (through the
--- razorpay functions), so there is no insert or update rule for visitors.
+-- payment functions), so there is no insert or update rule for visitors.
 create table if not exists public.purchases (
   id          bigint generated always as identity primary key,
   user_id     uuid not null references auth.users (id) on delete cascade,
-  payment_id  text not null unique,               -- Razorpay payment ID, e.g. pay_ABC123
+  payment_id  text not null unique,               -- Dodo payment ID, e.g. pay_ABC123
   order_id    text not null,
   amount      integer not null,                   -- in paise: 9900 = ₹99
   product     text not null default 'full_cv_report',

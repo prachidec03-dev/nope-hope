@@ -699,6 +699,7 @@ function fromSession(session, greet){
   renderAcct(); trackerAuthChanged(); cleanAuthHash();
   if (dlg.open) closeSignup();
   if (greet) toast(`Welcome, ${mem.user.name}! You're signed in.`);
+  if (PAY && payReturn) setTimeout(resumeAfterPay, 50);
 }
 if (LIVE){
   const fromLink = /access_token/.test(location.hash);
@@ -720,6 +721,7 @@ const show = m => {
 const HASH = {'1':'#check', '2':'#diagnose', '3':'#tracker'};
 tabs.forEach(t => t.addEventListener('click', () => { show(t.dataset.m); try { history.replaceState(null, '', HASH[t.dataset.m]); } catch(e){} }));
 if (location.hash === '#diagnose') show('2');
+if (new URLSearchParams(location.search).get('pay') === 'return') show('2');
 if (location.hash === '#tracker') show('3');
 
 /* ---------- hand-drawn icons ---------- */
@@ -1128,36 +1130,44 @@ let unlocked = false, lastDiag = null, sample = null, lastArgs = null, lastJd = 
 let betaLogged = false, paying = false;
 if (PAY){ const hs = document.getElementById('hopeSub'); if (hs) hs.textContent = 'The hope check · free score, full report ' + PRICE; }
 const showUnlocked = msg => { unlocked = true; if (lastArgs) renderDiag(...lastArgs); if ($('#fuOut').innerHTML) writeFollowups(false); toast(msg); };
-let rzpLoad = null;
-const loadRazorpay = () => rzpLoad || (rzpLoad = new Promise((ok, no) => {
-  if (window.Razorpay) return ok();
-  const sc = document.createElement('script'); sc.src = 'https://checkout.razorpay.com/v1/checkout.js';
-  sc.onload = ok; sc.onerror = () => { rzpLoad = null; no(new Error('checkout-load')); }; document.head.appendChild(sc);
-}));
 async function useCredit(key){
   const {data, error} = await sb.rpc('use_report_credit', {report_key: key});
   if (error) throw error; return data === true;
 }
+async function verifyPayment(paymentId){
+  const v = await sb.functions.invoke('dodo', {body: {action: 'verify', payment_id: paymentId}});
+  return !v.error && v.data && v.data.ok === true;
+}
+// Dodo Payments uses its own hosted checkout page. We remember the CV and job ad, send the buyer
+// there, and finish the unlock when Dodo sends them back (see resumeAfterPay).
 async function checkout(){
-  await loadRazorpay();
-  const {data, error} = await sb.functions.invoke('razorpay', {body: {action: 'order'}});
-  if (error || !data || !data.order_id) throw error || new Error('order');
-  return new Promise((resolve, reject) => {
-    const rz = new window.Razorpay({
-      key: data.key_id, order_id: data.order_id, amount: data.amount, currency: 'INR',
-      name: 'Nope & Hope', description: 'Full CV report for one job',
-      prefill: {email: (mem.user && mem.user.contact) || ''}, theme: {color: '#E2671B'},
-      handler: async r => {
-        try {
-          const v = await sb.functions.invoke('razorpay', {body: {action: 'verify', razorpay_order_id: r.razorpay_order_id, razorpay_payment_id: r.razorpay_payment_id, razorpay_signature: r.razorpay_signature}});
-          if (v.error || !v.data || !v.data.ok) throw v.error || new Error('verify');
-          resolve(true);
-        } catch(e){ reject(e); }
-      },
-      modal: {ondismiss: () => resolve(false)}
-    });
-    rz.open();
-  });
+  const {data, error} = await sb.functions.invoke('dodo', {body: {action: 'order'}});
+  if (error || !data || !data.checkout_url) throw error || new Error('order');
+  try { sessionStorage.setItem('nh_pay', JSON.stringify({cv: lastArgs[1], jd: lastJd, t: Date.now()})); } catch(e){}
+  location.href = data.checkout_url;
+  return new Promise(() => {});   // the page is leaving for Dodo's checkout
+}
+const PAYQ = new URLSearchParams(location.search);
+const payReturn = PAYQ.get('pay') === 'return';
+if (payReturn){ try { history.replaceState(null, '', location.pathname + '#diagnose'); } catch(e){} }
+let resumed = false;
+async function resumeAfterPay(){
+  if (resumed) return; resumed = true;
+  let pend = null; try { pend = JSON.parse(sessionStorage.getItem('nh_pay') || 'null'); sessionStorage.removeItem('nh_pay'); } catch(e){}
+  show('2');
+  if (!pend || !pend.cv || !pend.jd){ toast('Back from checkout. Check your CV again, then click Unlock; you won\'t be charged twice.'); return; }
+  $('#cvText').value = pend.cv; $('#jdText').value = pend.jd; lastJd = pend.jd;
+  unlocked = false;   // the example report on page load is open; the buyer's own report starts locked
+  lastDiag = analyseCV(pend.cv, pend.jd); renderDiag(lastDiag, pend.cv, false);
+  $('#diagOut').scrollIntoView({behavior: reduce ? 'auto' : 'smooth', block: 'start'});
+  const pid = PAYQ.get('payment_id'), status = (PAYQ.get('status') || '').toLowerCase();
+  if (status && status !== 'succeeded'){ toast('The payment didn\'t go through, so you haven\'t been charged. Try again when you\'re ready.'); return; }
+  try {
+    if (pid) await verifyPayment(pid);
+    const key = await hashId('report|' + pend.cv.trim() + '|' + pend.jd.trim());
+    for (let i = 0; i < 6; i++){ if (await useCredit(key)) return showUnlocked('Payment received. Your full report is unlocked.'); await wait(1500); }
+    toast('Payment received, but the unlock is slow. Click Unlock again in a minute; you won\'t be charged twice.');
+  } catch(e){ toast('We couldn\'t confirm the payment yet. Click Unlock again in a minute; you won\'t be charged twice.'); }
 }
 async function payToUnlock(){
   if (paying) return;

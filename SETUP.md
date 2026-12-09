@@ -91,60 +91,51 @@ The anon key is meant to be public. The database rules you ran in 2b decide what
 
 Every page already loads `analytics.js`, so this one line covers the whole site.
 
-## Part 4: ₹99 payments with Razorpay
+## Part 4: ₹99 payments with Dodo Payments
 
-How it works: a signed-in person clicks **Unlock full report · ₹99** → Razorpay's checkout opens (UPI, cards, net banking, wallets) → a Supabase function checks the payment is genuine and records it → the report unlocks. The same report reopens free from the same account later. The worked example stays fully open so people can see what they're paying for.
+How it works: a signed-in person clicks **Unlock full report · ₹99** → they go to Dodo's hosted checkout page (UPI, cards, wallets) → after paying, Dodo sends them back to nopeandhope.com → a Supabase function confirms the payment with Dodo and records it → the report unlocks. The same report reopens free from the same account later. The worked example stays fully open so people can see what they're paying for.
 
-### 4a. Razorpay account
-1. Sign up at razorpay.com with your PAN, bank account and address proof. For the website, give `https://nopeandhope.com`. The pricing, terms, privacy, refunds, delivery and contact pages they check are already on the site.
-2. KYC approval takes a few days. You can do everything below in **Test mode** meanwhile.
-3. Switch the dashboard to **Test mode** (toggle at the top), go to **Account & Settings → API Keys → Generate Key**. Copy the **Key ID** (`rzp_test_…`) and the **Key Secret**. The secret is shown only once; keep it somewhere private and never put it in any website file.
+Dodo is the **merchant of record**: legally Dodo sells the report to the buyer, handles tax and sends the receipt, and pays you out. The pricing, privacy and refund pages already say this.
+
+### 4a. Dodo account
+1. Finish Dodo's setup guide and verification (identity, bank account). Business: "an online career tool for freshers: job-scam checks and a ₹99 digital CV report". Website: `https://nopeandhope.com`.
+2. **Products → Create product**: one-time payment, name `Full CV report`, price **₹99 (INR)**, tax category digital products / SaaS. Copy its product ID (starts with `pdt_`).
+3. **Developer → API Keys → Add API key** (in Test mode first). Copy it once; never put it in a website file.
 
 ### 4b. Supabase database
-SQL Editor → New query → paste all of `supabase-payments.sql` → **Run**. It should say "Success".
+Already done if you ran `supabase-payments.sql` (the `purchases` table and `use_report_credit` function). Nothing changes for Dodo.
 
 ### 4c. Supabase functions (two of them, both in the browser)
-1. Supabase → **Edge Functions → Deploy a new function → Via Editor**.
-2. Name it exactly `razorpay`. Delete the sample code, paste everything from `supabase/razorpay/index.ts`, and click **Deploy**. Leave JWT verification **on** for this one.
-3. Do the same again with the name `razorpay-webhook`, pasting `supabase/razorpay-webhook/index.ts`. After it deploys, open its settings and turn **off** "Verify JWT" (Razorpay can't sign in, the function checks Razorpay's signature instead).
-4. Go to **Edge Functions → Secrets** and add three:
-   - `RAZORPAY_KEY_ID` = your Key ID
-   - `RAZORPAY_KEY_SECRET` = your Key Secret
-   - `RAZORPAY_WEBHOOK_SECRET` = a long password you make up (letters and numbers, 20+ characters)
+1. Supabase → **Edge Functions → Deploy a new function → Via Editor**. Name it exactly `dodo`, paste `supabase/dodo/index.ts`, **Deploy**. In its Settings, turn **off** "Verify JWT with legacy secret" (the function checks the sign-in itself).
+2. Repeat with the name `dodo-webhook`, pasting `supabase/dodo-webhook/index.ts`. Turn **off** "Verify JWT" (Dodo can't sign in; the function checks Dodo's signature instead).
+3. **Edge Functions → Secrets**, add:
+   - `DODO_API_KEY` = your API key
+   - `DODO_PRODUCT_ID` = the `pdt_...` ID
+   - `DODO_ENV` = `test` (change to `live` when you go live)
+   - `DODO_WEBHOOK_SECRET` = from step 4d
+4. Delete the old `razorpay` and `razorpay-webhook` functions and the three `RAZORPAY_*` secrets.
 
-### 4d. Razorpay webhook (the safety net)
-If someone pays and closes the tab straight away, this still records the payment.
-1. Razorpay → **Account & Settings → Webhooks → Add New Webhook**.
-2. Webhook URL: `https://rmkrcibqmunpgrgypfkh.supabase.co/functions/v1/razorpay-webhook`
-3. Secret: the same made-up password as `RAZORPAY_WEBHOOK_SECRET`.
-4. Active events: tick only **order.paid**. Save.
+### 4d. Dodo webhook (the safety net)
+If someone pays and closes the tab before coming back, this still records the payment.
+1. Dodo → **Developer → Webhooks → Add endpoint**.
+2. URL: `https://rmkrcibqmunpgrgypfkh.supabase.co/functions/v1/dodo-webhook`
+3. Event: **payment.succeeded**. Save, then copy the signing secret (starts with `whsec_`) into `DODO_WEBHOOK_SECRET`.
 
 ### 4e. Switch it on and test
-1. On GitHub, open `config.js`, click the pencil, and add a `payments: true` line, so it looks like this (keep your real URL and key):
+1. On GitHub, set `payments: true` in `config.js`.
+2. On nopeandhope.com: log in, check your CV against a job ad, click **Unlock full report · ₹99**. On Dodo's test checkout use test card `4242 4242 4242 4242`, any future expiry and any CVV. You come back to the site and the report unlocks.
+3. Supabase → Table Editor → `purchases` shows one new row.
+4. Until Dodo verifies you for live payments, set `payments: false` again.
 
-   ```js
-   window.NH_CONFIG = {
-     supabaseUrl: 'https://rmkrcibqmunpgrgypfkh.supabase.co',
-     supabaseAnonKey: 'eyJ...your key...',
-     siteUrl: 'nopeandhope.com',
-     payments: true
-   };
-   ```
-   Note the comma after `'nopeandhope.com'`. Commit.
-2. On nopeandhope.com: log in, check your CV against a job ad, click **Unlock full report · ₹99**. In test mode, pay with UPI ID `success@razorpay` (or Razorpay's test card from their docs). The report should unlock.
-3. Check Supabase → Table Editor → `purchases`: one row with `amount 9900`.
-4. Until KYC is approved, set `payments: false` again so visitors don't see a test checkout.
-
-### 4f. Go live (after KYC approval)
-1. Switch Razorpay to **Live mode** → API Keys → Generate Key.
-2. In Supabase → Edge Functions → Secrets, replace `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` with the live ones.
-3. Add the same webhook again in **Live mode** (webhooks are separate for test and live).
-4. Set `payments: true` in `config.js`. You're charging ₹99.
+### 4f. Go live
+1. In Dodo, switch to **Live mode**: create the same ₹99 product and a live API key, and add the webhook again (live and test are separate).
+2. Supabase → Secrets: replace `DODO_API_KEY`, `DODO_PRODUCT_ID` and `DODO_WEBHOOK_SECRET` with the live ones, and set `DODO_ENV` = `live`.
+3. Set `payments: true` in `config.js`. You're charging ₹99.
 
 ### Refunds
-Refund from Razorpay → Transactions → Payments → open the payment → **Refund**. The refunds page promises 5–7 working days.
+Dodo dashboard → Transactions → Payments → open the payment → **Refund**. Dodo charges a small fee per refund, so solve problems quickly but don't refund casually.
 
 ### Good to know
-- Money reaches your bank on Razorpay's settlement cycle (usually T+2 working days), minus their fee of about 2%.
-- The full report is worked out in the visitor's browser, so a very technical person could dig it out without paying. For a ₹99 product that's an acceptable trade-off; moving the report to the server would close it.
-- GitHub Pages' rules say it isn't meant to host an online business. Payments happen on Razorpay, and most of the site is free tools, so the risk is low, but if GitHub ever objects, the same files move to Cloudflare Pages in about 10 minutes.
+- Dodo's fee is about 4% + a small fixed fee per payment, so you keep roughly ₹82 of each ₹99 report. Payouts follow Dodo's payout schedule.
+- The full report is worked out in the visitor's browser, so a very technical person could dig it out without paying. For a ₹99 product that's an acceptable trade-off.
+- GitHub Pages' rules say it isn't meant to host an online business. Payments happen on Dodo and most of the site is free tools, so the risk is low; if GitHub ever objects, the same files move to Cloudflare Pages in about 10 minutes.
